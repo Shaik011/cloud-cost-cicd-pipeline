@@ -30,6 +30,7 @@ pipeline {
         GRAFANA_PASSWORD = credentials('grafana-admin-password')
 
         BUDGET = '50'
+        DEMO_SPEEDUP = '1'
     }
 
     stages {
