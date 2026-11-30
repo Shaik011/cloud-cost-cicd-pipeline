@@ -292,32 +292,49 @@ pipeline {
 
         // ---------------- Monitoring ----------------
 
+               // ---------------- Monitoring (whichever cloud was deployed) ----------------
+
         stage('Deploy Monitoring') {
             when {
-                expression {
-                    env.SELECTED_CSP == 'Azure' || env.SELECTED_CSP == 'AWS'
-                }
+                expression { env.SELECTED_CSP == 'Azure' || env.SELECTED_CSP == 'AWS' }
             }
             steps {
                 sh '''
+                    trap 'rm -f /tmp/values-rendered.yaml' EXIT
+
                     helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
                     helm repo update
 
                     STATUS=$(helm status monitoring -n monitoring -o json 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin)['info']['status'])" 2>/dev/null || true)
-
                     echo "Existing monitoring release status: ${STATUS:-none}"
-
                     if [ "$STATUS" = "failed" ] || [ "$STATUS" = "pending-install" ]; then
                       helm uninstall monitoring -n monitoring
                     fi
 
+                    sed "s|ALERT_EMAIL_PLACEHOLDER|$ALERT_EMAIL|g; s|SMTP_PASSWORD_PLACEHOLDER|$SMTP_PASSWORD|g" monitoring/values.yaml > /tmp/values-rendered.yaml
+
                     helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
                       --namespace monitoring --create-namespace \
-                      -f monitoring/values.yaml \
+                      -f /tmp/values-rendered.yaml \
                       --set grafana.adminPassword="$GRAFANA_PASSWORD" \
                       --wait --timeout 10m
 
                     kubectl get svc -n monitoring monitoring-grafana
+                '''
+            }
+        }
+
+        stage('Cost Dashboard and Rules') {
+            when {
+                expression { env.SELECTED_CSP == 'Azure' || env.SELECTED_CSP == 'AWS' }
+            }
+            steps {
+                sh '''
+                    if [ "$SELECTED_CSP" = "AWS" ]; then COST=csp-comparison/aws/cost.json; else COST=terraform-infra/cost.json; fi
+                    python3 monitoring/gen_cost_rules.py "$COST" "$BUDGET" "$DEMO_SPEEDUP" "$SELECTED_CSP" > monitoring/cost-rules.yaml
+                    kubectl apply -f monitoring/cost-rules.yaml
+                    python3 monitoring/gen_dashboard.py > monitoring/cost-dashboard.yaml
+                    kubectl apply -f monitoring/cost-dashboard.yaml
                 '''
             }
         }
@@ -327,11 +344,9 @@ pipeline {
         always {
             echo "Selected CSP: ${env.SELECTED_CSP ?: 'NONE'}"
         }
-
         success {
             echo '===== PIPELINE COMPLETED SUCCESSFULLY ====='
         }
-
         failure {
             echo '===== PIPELINE FAILED / STOPPED ====='
         }
